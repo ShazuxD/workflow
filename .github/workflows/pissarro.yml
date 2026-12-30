@@ -29,12 +29,13 @@ jobs:
       - name: Free disk space
         uses: rokibhasansagar/slimhub_actions@main
 
-      - name: Swap (30G disk + 24G zram)
+      - name: Set swap space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 30
+
+      - name: Add zram (24G)
         run: |
-          sudo fallocate -l 30G /bigswap
-          sudo chmod 600 /bigswap
-          sudo mkswap /bigswap
-          sudo swapon /bigswap
           sudo modprobe zram || {
             sudo apt-get update
             sudo apt-get install -y "linux-modules-extra-$(uname -r)"
