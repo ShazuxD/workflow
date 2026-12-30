@@ -1,0 +1,102 @@
+name: Build AERA (pissarro)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tree_url:
+        description: Device tree git URL (must be public)
+        required: true
+      tree_branch:
+        description: Device tree branch
+        required: true
+      target:
+        description: Image target
+        type: choice
+        options: [bootimage, recoveryimage, vendorbootimage]
+        default: bootimage
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      WORKDIR: ${{ github.workspace }}/aera
+      DEVICE_PATH: device/xiaomi/pissarro
+      LUNCH: twrp_pissarro-bp2a-eng
+      TARGET: ${{ inputs.target }}
+
+    steps:
+      - name: Free disk space
+        uses: rokibhasansagar/slimhub_actions@main
+
+      - name: Swap (30G disk + 24G zram)
+        run: |
+          sudo fallocate -l 30G /bigswap
+          sudo chmod 600 /bigswap
+          sudo mkswap /bigswap
+          sudo swapon /bigswap
+          sudo modprobe zram || {
+            sudo apt-get update
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+            sudo modprobe zram
+          }
+          DEV=$(sudo zramctl -f -s 24G -a lz4)
+          sudo mkswap "$DEV"
+          sudo swapon -p 100 "$DEV"
+          sudo sysctl -w vm.swappiness=100
+          swapon --show
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git-core gnupg flex bison build-essential zip curl \
+            zlib1g-dev libc6-dev-i386 libncurses-dev x11proto-core-dev libx11-dev \
+            lib32z1-dev libgl1-mesa-dev libxml2-utils xsltproc unzip fontconfig \
+            python3 python-is-python3 rsync lz4 bc libssl-dev cpio xz-utils
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod +x /usr/local/bin/repo
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+
+      - name: Sync AERA
+        run: |
+          mkdir -p "$WORKDIR" && cd "$WORKDIR"
+          repo init --depth=1 -u https://github.com/AERA-Recovery/android_manifest.git -b aera-16.0
+          find .repo/manifests -name '*.xml' -exec sed -i 's|ssh://git@github.com/|https://github.com/|g' {} +
+          repo sync -c --no-clone-bundle --no-tags -j16 || repo sync -c --no-clone-bundle --no-tags -j4
+
+      - name: Clone device tree
+        env:
+          TREE_URL: ${{ inputs.tree_url }}
+          TREE_BRANCH: ${{ inputs.tree_branch }}
+        run: git clone --depth=1 -b "$TREE_BRANCH" "$TREE_URL" "$WORKDIR/$DEVICE_PATH"
+
+      - name: Build
+        env:
+          GOGC: "40"
+          GOMEMLIMIT: 11GiB
+          GOMAXPROCS: "2"
+          ALLOW_MISSING_DEPENDENCIES: "true"
+        run: |
+          set +e
+          cd "$WORKDIR"
+          source build/envsetup.sh
+          lunch "$LUNCH" || exit 1
+          build/soong/soong_ui.bash --make-mode adbd "$TARGET"
+
+      - name: Memory report
+        if: always()
+        run: |
+          free -h
+          swapon --show
+          df -h
+          sudo dmesg | grep -iE 'oom|killed process' | tail -20 || true
+
+      - name: Upload image
+        uses: actions/upload-artifact@v4
+        with:
+          name: aera-pissarro
+          path: |
+            aera/out/target/product/pissarro/*.img
+            aera/out/target/product/pissarro/*.zip
+          if-no-files-found: error
